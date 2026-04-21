@@ -1,0 +1,25 @@
+{
+  "name": "connect-nodejs-samples",
+  "version": "1.0.2",
+  "description": "Samples of using Spotware Connect Open API in JavaScript and Node.js",
+  "keywords": [
+    "spotware",
+    "connect",
+    "ctratder"
+  ],
+  "author": "Spotware Services <connect@spotware.com>",
+  "private": true,
+  "scripts": {
+    "start": "nodemon index.js"
+  },
+  "dependencies": {
+    "@claasahl/spotware-adapter": "^3.2.0",
+    "buffer": "^6.0.3",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "nodemon": "^3.1.9",
+    "socket.io": "^4.8.1"
+  }
+}

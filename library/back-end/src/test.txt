@@ -1,0 +1,197 @@
+
+// الفئة الرئيسية للتطبيق
+class TradingApp {
+    constructor(config) {
+        this.startTime = null;
+        this.config = config;
+        this.handler = new SpotwareHandler(this.config);
+    }
+
+    // بدء التطبيق
+    start() {
+        const socket = this.createSocket();
+        this.setupSocketHandlers(socket);
+    }
+
+    // إنشاء اتصال Socket آمن
+    createSocket() {
+        return tls.connect({
+            host: this.config.host,
+            port: this.config.port,
+            rejectUnauthorized: false,
+            timeout: 10000
+        });
+    }
+
+    // إعداد معالجات أحداث Socket
+    setupSocketHandlers(socket) {
+        // معالجة حدث الاتصال الآمن
+        socket.once('secureConnect', () => this.handleConnection(socket));
+        // معالجة الأخطاء
+        socket.on('error', this.handleSocketError);
+        // معالجة انتهاء مهلة الاتصال
+        socket.on('timeout', () => {
+            console.log('Socket timeout - reconnecting...');
+            socket.end();
+            // إعادة المحاولة بعد 5 ثواني
+            setTimeout(() => this.start(), 5000);
+        });
+    }
+
+    // معالجة الاتصال الناجح
+    handleConnection(socket) {
+        console.log(`Connected to ${this.config.host}:${this.config.port}`);
+        this.startTime = Date.now();
+        // console.log(`Starting handshake...${JSON.stringify(socket, null, 2)}`);
+
+        // إنشاء عميل Spotware جديد
+        const client = new SpotwareClientSocket(socket);
+        this.setupClientHandlers(client);
+        this.startHeartbeat(client);
+
+        // إرسال طلب التحقق من الإصدار
+        client.write(FACTORY.PROTO_OA_VERSION_REQ());
+    }
+
+    // إعداد معالجات أحداث العميل
+    setupClientHandlers(client) {
+        // معالجة البيانات الواردة
+        client.on('data', (message) => this.handleMessage(client, message));
+        // معالجة أخطاء العميل
+        client.on('error', this.handleClientError);
+        // معالجة إنهاء الاتصال
+        client.on('end', () => this.handleClientEnd());
+    }
+
+    // بدء إرسال نبضات القلب للحفاظ على الاتصال
+    startHeartbeat(client) {
+        setInterval(() => {
+            try {
+                client.write(FACTORY.HEARTBEAT_EVENT());
+            } catch (error) {
+                console.error('Heartbeat error:', error);
+            }
+        }, this.config.heartbeat.interval);
+    }
+
+    // معالجة الرسائل الواردة من السيرفر
+    handleMessage(client, message) {
+        try {
+            switch (message.payloadType) {
+                // معالجة استجابة الإصدار
+                case ProtoOAPayloadType.PROTO_OA_VERSION_RES:
+                    this.handler.handleVersion(client, message.payload);
+                    break;
+                // معالجة استجابة مصادقة التطبيق
+                case ProtoOAPayloadType.PROTO_OA_APPLICATION_AUTH_RES:
+                    this.handler.handleAuth(client);
+                    break;
+                // معالجة استجابة مصادقة الحساب
+                case ProtoOAPayloadType.PROTO_OA_ACCOUNT_AUTH_RES:
+                    this.handler.handleAccountAuth(client);
+                    break;
+                // معالجة استجابة قائمة الرموز
+                case ProtoOAPayloadType.PROTO_OA_SYMBOLS_LIST_RES:
+                    this.handler.handleSymbolsList(client, message.payload);
+                    break;
+                // معالجة أحداث الأسعار الفورية
+                case ProtoOAPayloadType.PROTO_OA_SPOT_EVENT:
+                    this.handler.handleSpotEvent(message.payload);
+                    break;
+                // معالجة استجابة بيانات الاتجاهات
+                case ProtoOAPayloadType.PROTO_OA_GET_TRENDBARS_RES:
+                    this.handler.handleTrendBars(message.payload);
+                    break;
+                // معالجة رسائل الخطأ
+                case ProtoOAPayloadType.PROTO_OA_ERROR_RES:
+                    console.error('API Error:', message.payload.errorCode, message.payload.description);
+                    break;
+            }
+        } catch (error) {
+            console.error('Message handling error:', error);
+        }
+    }
+
+    // معالجة أخطاء Socket
+    handleSocketError(error) {
+        console.error('Socket error:', error);
+    }
+
+    // معالجة أخطاء العميل
+    handleClientError(error) {
+        console.error('Client error:', error);
+    }
+
+    // معالجة إنهاء اتصال العميل
+    handleClientEnd() {
+        const seconds = Math.floor((Date.now() - this.startTime) / 1000);
+        console.log(`Connection closed in ${seconds} seconds`);
+    }
+}
+
+// بدء تشغيل التطبيق
+
+
+// ========== إعداد Socket.IO ==========
+const io = require("socket.io")(server, {
+    cors: {
+        origin: process.env.ALLOWED_ORIGINS?.split(',') || '*',
+        methods: ["GET", "POST"],
+    },
+    pingInterval: 10000,
+    pingTimeout: 5000,
+    transports: ['websocket', 'polling'], // تحديد بروتوكولات النقل
+    allowEIO3: true // للتوافق مع إصدارات العميل القديمة
+});
+
+// إدارة اتصالات السوكيت
+io.on("connection", (client) => {
+    const connectionData = client.handshake.auth;
+    const userConnection = new UserConnection();
+    var config = userConnection.connect(connectionData.tradingAccount, connectionData.trading, connectionData.host, client);
+    clientsInfo[config.tradingAccount.id] = config;
+    console.log(`Client connected: ${config}`);
+    var tradingApp = new TradingApp(config);
+    tradingApp.start();
+
+    client.on("disconnect", (reason) => {
+        delete clientsInfo[config.tradingAccount.id];
+        console.log(`Client disconnected: ${client.id} - Reason: ${reason}`);
+    });
+    // معالجة الأخطاء
+    client.on("error", (err) => {
+        console.error(`Socket error for client ${client.id}:`, err);
+    });
+});
+
+// ========== Routes ==========
+app.get('/', (req, res) => {
+    res.status(200).json({
+        status: 'success',
+        message: 'Welcome to the API',
+        timestamp: new Date().toISOString()
+    });
+});
+
+// معالجة الأخطاء
+app.use((err, req, res, next) => {
+    console.error('Error:', err.stack);
+    res.status(500).json({ error: 'Internal Server Error' });
+});
+
+// ========== تشغيل الخادم ==========
+server.listen(port, '0.0.0.0', () => { // الاستماع على جميع الواجهات
+    console.log(`Server is running on port ${port}`);
+    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+});
+
+// ========== معالجة الأخطاء غير المتوقعة ==========
+process.on('uncaughtException', (error) => {
+    console.error('Uncaught Exception:', error);
+    // قد ترغب في إنهاء العملية إذا كانت الخطأ حرجة
+    process.exit(1);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+    console.error('Unhandled Rejection:', reason);
+});
